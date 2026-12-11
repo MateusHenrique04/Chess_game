@@ -1,0 +1,3 @@
+PySide6
+chess
+zstandard  # só para ler o .csv.zst direto
