@@ -86,19 +86,19 @@ class TestTrilhaVisual(unittest.TestCase):
 
     def test_sem_base_nenhuma_licao_clicavel_e_card_da_base_em_destaque(self):
         j = self.janela
-        self.assertTrue(all(not c.botao.isEnabled() for c in j.trilha.cartoes.values()))
-        self.assertEqual("azul", j.trilha.card_base.property("tom"))
-        self.assertIs(j.trilha.card_base, j.trilha.lateral.itemAt(0).widget())
+        self.assertTrue(all(not c.botao.isEnabled() for c in j.cartoes.values()))
+        self.assertEqual("azul", j.card_base.property("tom"))
+        self.assertIs(j.card_base, j.lateral.itemAt(0).widget())
 
     def test_licao_atual_tem_selo_continuar_e_inicia_exercicio(self):
         j = self.janela
         j.grupos = {l.id: [object()] * 12 for l in self.licoes}
         j.mostrar_trilha()
-        primeira = j.trilha.cartoes[self.licoes[0].id]
+        primeira = j.cartoes[self.licoes[0].id]
         self.assertEqual("atual", primeira.estado)
-        self.assertEqual("CONTINUAR", primeira.etiqueta.text())
-        self.assertEqual("bloqueada", j.trilha.cartoes[self.licoes[1].id].estado)
-        self.assertFalse(j.trilha.cartoes[self.licoes[1].id].botao.isEnabled())
+        self.assertEqual("CONTINUAR", primeira.selo.text())
+        self.assertEqual("bloqueada", j.cartoes[self.licoes[1].id].estado)
+        self.assertFalse(j.cartoes[self.licoes[1].id].botao.isEnabled())
 
     def test_clicar_na_licao_chama_iniciar_com_ela(self):
         from unittest import mock
@@ -106,7 +106,7 @@ class TestTrilhaVisual(unittest.TestCase):
             j = Janela(Banco(":memory:"))
             j.grupos = {l.id: [object()] * 12 for l in self.licoes}
             j.mostrar_trilha()
-            j.trilha.cartoes[self.licoes[0].id].botao.click()
+            j.cartoes[self.licoes[0].id].botao.click()
         iniciar.assert_called_once_with(self.licoes[0])
 
     def test_progresso_da_unidade(self):
@@ -114,8 +114,8 @@ class TestTrilhaVisual(unittest.TestCase):
         j.grupos = {l.id: [object()] * 12 for l in self.licoes}
         j.banco.concluir_licao(self.licoes[0].id)
         j.mostrar_trilha()
-        unidade = next(iter(j.trilha.unidades.values()))
-        self.assertTrue(unidade["contagem"].text().startswith("1/"))
+        bloco = next(iter(j.blocos.values()))
+        self.assertTrue(bloco.progresso.text().startswith("1/"))
 
 
 class TestTelaExercicio(unittest.TestCase):

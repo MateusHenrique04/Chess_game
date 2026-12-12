@@ -82,3 +82,17 @@ guarda até 1000 puzzles por lição (populares, `LIMITE_POR_LICAO` em `importad
 tentativa sorteia 10 deles, dando preferência aos ainda não resolvidos. Faixa e tamanho
 das lições: constantes no topo de `curriculo.py`. Ao abrir o app com a base antiga, ele
 reimporta sozinho (a assinatura mudou); as lições concluídas da trilha antiga não contam mais.
+
+## Revisão inteligente
+Tela "Revisão" (barra lateral) com repetição espaçada. Regras puras em `tatica/revisao.py`,
+gravação em `revisao_puzzles` (`banco.py`), tela em `tatica/tela_revisao.py`.
+- Erro, pulo ou "Ver melhor lance" põem o puzzle no nível 1, para hoje. Cada resolução limpa
+  sobe um nível e agenda: 1, 3, 7, 14, 30 dias. Nível 6 + 3 limpos seguidos = dominado (sai da fila).
+- Fila ordenada por pontuação fixa (atraso, erros, erros seguidos, novo, pulo, rating perto do
+  foco); sem sorteio. Empate: tentativa mais antiga, depois o id.
+- Filtros: tema, faixa de rating (±200 da lição atual), ordem, quantidade (5/10/20/outra) e
+  "incluir futuras". A sessão pausada é retomada na próxima abertura.
+- O tema do puzzle só aparece depois de resolvido. A revisão não conclui lições nem dá XP de
+  lição; o XP por exercício continua sendo dado uma única vez por puzzle.
+- Tentativas antigas continuam como histórico; na primeira abertura, quem tinha erro como
+  última tentativa entra na revisão nova.

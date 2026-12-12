@@ -156,6 +156,20 @@ QScrollBar::handle:vertical:hover { background: $azul; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 
+/* Campos de escolha (filtros da revisão) */
+QComboBox, QSpinBox { background: $painel; color: $texto; border: 2px solid $borda;
+                      border-radius: 12px; padding: 6px 10px; min-height: 24px; font-weight: 700; }
+QComboBox:hover, QSpinBox:hover { border-color: $azul; }
+QComboBox:focus, QSpinBox:focus { border-color: $azul_texto; }
+QComboBox::drop-down { border: none; width: 26px; }
+QComboBox QAbstractItemView { background: $painel; color: $texto; border: 2px solid $borda;
+                              selection-background-color: $azul_claro; selection-color: $azul_texto; }
+QCheckBox { color: $texto; font-size: 14px; font-weight: 600; spacing: 8px; background: transparent; }
+QCheckBox::indicator { width: 18px; height: 18px; border: 2px solid $borda; border-radius: 6px;
+                       background: $painel; }
+QCheckBox::indicator:checked { background: $azul_botao; border-color: $azul_botao; }
+QCheckBox:focus { color: $azul_texto; }
+
 QMessageBox, QInputDialog { background: $fundo; }
 """)
 

@@ -1,9 +1,14 @@
 """Persistência em SQLite. Não conhece a interface."""
 import sqlite3
-from datetime import date
+from collections import Counter
+from dataclasses import asdict
+from datetime import date, datetime
 from pathlib import Path
 
+from . import revisao as rev
 from .puzzle import Puzzle
+
+REVISAO_ANDAMENTO = "__revisao__"  # id reservado em licao_andamento: sessão de revisão
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS puzzles (
@@ -55,6 +60,21 @@ CREATE TABLE IF NOT EXISTS conquistas (
 CREATE TABLE IF NOT EXISTS dias_estudados (
     dia TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS revisao_puzzles (
+    puzzle_id TEXT PRIMARY KEY REFERENCES puzzles(id),
+    nivel INTEGER NOT NULL DEFAULT 0,
+    intervalo_dias INTEGER NOT NULL DEFAULT 0,
+    proxima_em TEXT,
+    ultima_revisao TEXT,
+    acertos INTEGER NOT NULL DEFAULT 0,
+    erros INTEGER NOT NULL DEFAULT 0,
+    pulos INTEGER NOT NULL DEFAULT 0,
+    suspenso INTEGER NOT NULL DEFAULT 0,
+    atualizada_em TEXT NOT NULL,
+    acertos_seguidos INTEGER NOT NULL DEFAULT 0,
+    erros_seguidos INTEGER NOT NULL DEFAULT 0,
+    ultimo_resultado TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -66,7 +86,26 @@ class Banco:
         self.conexao = sqlite3.connect(caminho)
         self.conexao.execute("PRAGMA foreign_keys = ON")
         self.conexao.executescript(ESQUEMA)
-        self.conexao.execute("PRAGMA user_version = 7")
+        self.conexao.execute("PRAGMA user_version = 8")
+        self._migrar_revisao()
+
+    def _migrar_revisao(self):
+        """Uma vez: quem já tinha erro como última tentativa entra na revisão nova."""
+        if self.conexao.execute(
+                "SELECT 1 FROM meta WHERE chave = 'revisao_migrada'").fetchone():
+            return
+        sql = ("SELECT t.puzzle_id, MAX(t.id), date(MAX(t.iniciada_em)) FROM tentativas t"
+               " WHERE t.erros > 0 AND t.id = (SELECT MAX(id) FROM tentativas"
+               "                               WHERE puzzle_id = t.puzzle_id)"
+               " GROUP BY t.puzzle_id")
+        agora = datetime.now().isoformat(timespec="microseconds")
+        with self.conexao:
+            for pid, _, dia in self.conexao.execute(sql).fetchall():
+                self.conexao.execute(
+                    "INSERT OR IGNORE INTO revisao_puzzles (puzzle_id, nivel, proxima_em,"
+                    " erros, atualizada_em, erros_seguidos, ultimo_resultado)"
+                    " VALUES (?, 1, ?, 1, ?, 1, 'erro')", (pid, dia, agora))
+            self.conexao.execute("INSERT INTO meta VALUES ('revisao_migrada', '1')")
 
     def registrar(self, puzzle: Puzzle, resolvido: bool, erros: int,
                   segundos: float, tentativa: int | None = None) -> int:
@@ -96,20 +135,130 @@ class Banco:
             "SELECT COUNT(*), COALESCE(SUM(resolvido), 0),"
             " COALESCE(SUM(resolvido = 1 AND erros = 0), 0) FROM tentativas").fetchone()
 
-    def para_revisar(self, limite: int = 10) -> list[Puzzle]:
-        """Puzzles cuja tentativa mais recente teve erro (ou foi pulada)."""
-        sql = ("SELECT p.id, p.fen, p.lances, p.rating, p.temas FROM puzzles p"
-               " JOIN tentativas t ON t.id = (SELECT MAX(id) FROM tentativas"
-               "                              WHERE puzzle_id = p.id)"
-               " WHERE t.erros > 0 ORDER BY t.id DESC LIMIT ?")
-        return [Puzzle(i, fen, tuple(l.split()), r, tuple(t.split()))
-                for i, fen, l, r, t in self.conexao.execute(sql, (limite,))]
+    # --- Revisão espaçada: as regras ficam em revisao.py; aqui só leitura e gravação ---
 
-    def total_para_revisar(self) -> int:
-        return self.conexao.execute(
-            "SELECT COUNT(*) FROM puzzles p JOIN tentativas t ON t.id ="
-            " (SELECT MAX(id) FROM tentativas WHERE puzzle_id = p.id)"
-            " WHERE t.erros > 0").fetchone()[0]
+    def _estados(self) -> list[rev.EstadoRevisao]:
+        sql = ("SELECT r.puzzle_id, p.rating, p.temas, r.nivel, r.intervalo_dias,"
+               " r.proxima_em, r.ultima_revisao, r.acertos, r.erros, r.pulos, r.suspenso,"
+               " r.acertos_seguidos, r.erros_seguidos, r.ultimo_resultado, r.atualizada_em"
+               " FROM revisao_puzzles r JOIN puzzles p ON p.id = r.puzzle_id")
+        dia = lambda v: date.fromisoformat(v) if v else None
+        return [rev.EstadoRevisao(pid, rating, tuple(temas.split()), nivel, intervalo,
+                                  dia(prox), dia(ultima), acertos, erros, pulos,
+                                  bool(susp), a_seg, e_seg, resultado, atualizada)
+                for (pid, rating, temas, nivel, intervalo, prox, ultima, acertos, erros,
+                     pulos, susp, a_seg, e_seg, resultado, atualizada)
+                in self.conexao.execute(sql)]
+
+    def puzzles_por_id(self, ids) -> list[Puzzle]:
+        """Os puzzles pedidos, na ordem pedida (ids desconhecidos são ignorados)."""
+        ids = list(ids)
+        if not ids:
+            return []
+        marcas = ",".join("?" * len(ids))
+        achados = {i: Puzzle(i, fen, tuple(l.split()), r, tuple(t.split()))
+                   for i, fen, l, r, t in self.conexao.execute(
+                       "SELECT id, fen, lances, rating, temas FROM puzzles"
+                       f" WHERE id IN ({marcas})", ids)}
+        return [achados[i] for i in ids if i in achados]
+
+    def listar_revisoes(self, limite: int = 10, tema: str | None = None,
+                        rating_min: int | None = None, rating_max: int | None = None,
+                        hoje: date | None = None, rating_foco: int | None = None,
+                        ordem: str = "fracos", antecipar: bool = False) -> list[Puzzle]:
+        """Puzzles para revisar, do mais urgente ao menos. Sem sorteio.
+
+        Entram os que estão na fila de hoje (novos, atrasados, de hoje); com
+        `antecipar`, os futuros vêm depois, sem desordenar os da fila.
+        """
+        hoje = hoje or date.today()
+        estados = rev.filtrar(self._estados(), tema, rating_min, rating_max)
+        fila = rev.ordenar([e for e in estados if rev.vence(e, hoje)],
+                           hoje, rating_foco, ordem)
+        if antecipar:
+            fila += rev.ordenar([e for e in estados
+                                 if rev.classificar(e, hoje) == rev.FUTURO],
+                                hoje, rating_foco, ordem)
+        return self.puzzles_por_id(e.puzzle_id for e in fila[:limite])
+
+    def estado_revisao(self, puzzle_id: str, hoje: date | None = None) -> dict | None:
+        """Estado de repetição do puzzle (com a chave "situacao") ou None."""
+        hoje = hoje or date.today()
+        for e in self._estados():
+            if e.puzzle_id == puzzle_id:
+                return {**asdict(e), "situacao": rev.classificar(e, hoje)}
+        return None
+
+    def estados_revisao(self, ids) -> list[rev.EstadoRevisao]:
+        pedidos = set(ids)
+        return [e for e in self._estados() if e.puzzle_id in pedidos]
+
+    def atualizar_agendamento(self, puzzle_id: str, resultado: str, hoje: date | None = None):
+        """Aplica UM resultado de tentativa ao agendamento do puzzle (numa transação)."""
+        hoje = hoje or date.today()
+        atual = next((e for e in self._estados() if e.puzzle_id == puzzle_id), None)
+        novo = rev.proximo_estado(atual, resultado, hoje, puzzle_id)
+        if novo is None:
+            return
+        dia = lambda d: d.isoformat() if d else None
+        with self.conexao:
+            self.conexao.execute(
+                "INSERT OR REPLACE INTO revisao_puzzles (puzzle_id, nivel, intervalo_dias,"
+                " proxima_em, ultima_revisao, acertos, erros, pulos, suspenso, atualizada_em,"
+                " acertos_seguidos, erros_seguidos, ultimo_resultado)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (puzzle_id, novo.nivel, novo.intervalo_dias, dia(novo.proxima_em),
+                 dia(novo.ultima_revisao), novo.acertos, novo.erros, novo.pulos,
+                 novo.suspenso, datetime.now().isoformat(timespec="microseconds"),
+                 novo.acertos_seguidos, novo.erros_seguidos, novo.ultimo_resultado))
+
+    def registrar_revisao(self, puzzle_id: str, resolvido: bool, erros: int,
+                          pulou: bool = False, revelou_lance: bool = False,
+                          hoje: date | None = None) -> None:
+        """Fim de uma tentativa: erro, pulo ou lance revelado entram na revisão;
+        uma resolução limpa avança o puzzle que já estava nela."""
+        resultado = rev.resultado_da_tentativa(resolvido, erros, pulou, revelou_lance)
+        if resultado:
+            self.atualizar_agendamento(puzzle_id, resultado, hoje)
+
+    def total_para_revisar(self, hoje: date | None = None) -> int:
+        hoje = hoje or date.today()
+        return sum(rev.vence(e, hoje) for e in self._estados())
+
+    def para_revisar(self, limite: int = 10) -> list[Puzzle]:
+        """Compatibilidade: a fila padrão de revisão."""
+        return self.listar_revisoes(limite)
+
+    def obter_resumo_revisao(self, hoje: date | None = None) -> dict:
+        """Contagens e estatísticas da revisão, prontas para a interface."""
+        hoje = hoje or date.today()
+        estados = self._estados()
+        c = rev.contar(estados, hoje)
+        fila = [e for e in estados if rev.vence(e, hoje)]
+        temas = Counter(t for e in fila for t in rev.temas_taticos(e.temas))
+        entraram = len(estados)
+        limpas = sum(e.acertos for e in estados)
+        falhas_depois = sum(max(e.erros - 1, 0) for e in estados)  # 1º erro = entrada
+        realizadas = limpas + falhas_depois
+        tempo = self.conexao.execute(
+            "SELECT AVG(t.segundos) FROM tentativas t WHERE t.resolvido = 1 AND t.erros = 0"
+            " AND EXISTS (SELECT 1 FROM tentativas e WHERE e.puzzle_id = t.puzzle_id"
+            "             AND e.id < t.id AND e.erros > 0)"
+            " AND t.puzzle_id IN (SELECT puzzle_id FROM revisao_puzzles)").fetchone()[0]
+        return {
+            "atrasados": c[rev.ATRASADO], "para_hoje": c[rev.HOJE], "novos": c[rev.NOVO],
+            "futuros": c[rev.FUTURO], "dominados": c[rev.DOMINADO],
+            "suspensos": c[rev.SUSPENSO], "total": entraram,
+            "revisados_hoje": sum(e.ultima_revisao == hoje for e in estados), "pendentes": len(fila),
+            "proxima": rev.proxima_data(estados, hoje),
+            "temas": tuple(t for t, _ in temas.most_common()),
+            "foco": temas.most_common(1)[0][0] if temas else None,
+            "realizadas": realizadas,
+            "taxa_limpa": (limpas / realizadas) if realizadas else None,
+            "retomada": (sum(e.acertos > 0 for e in estados) / entraram) if entraram else None,
+            "tempo_medio": tempo,
+            "mais_urgente": (rev.ordenar(fila, hoje)[0] if fila else None),
+        }
 
     def desempenho_por_licao(self) -> dict[str, tuple[int, int]]:
         """{licao_id: (tentativas concluídas, resolvidas sem erro)}."""
@@ -122,7 +271,7 @@ class Banco:
         """Apaga o progresso do usuário; mantém os puzzles importados (cache)."""
         with self.conexao:
             for tabela in ("tentativas", "licoes_concluidas", "licao_andamento",
-                           "xp_eventos", "conquistas", "dias_estudados"):
+                           "xp_eventos", "conquistas", "dias_estudados", "revisao_puzzles"):
                 self.conexao.execute(f"DELETE FROM {tabela}")
 
     def valor(self, chave: str, padrao: str) -> str:

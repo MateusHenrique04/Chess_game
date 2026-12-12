@@ -13,15 +13,19 @@ class TestRevisao(unittest.TestCase):
     def test_erro_entra_na_revisao_e_acerto_limpo_tira(self):
         banco = Banco(":memory:")
         banco.registrar(A, True, 1, 3.0)   # resolvido com erro
+        banco.registrar_revisao("a", True, 1)
         banco.registrar(B, True, 0, 3.0)   # limpo
+        banco.registrar_revisao("b", True, 0)
         self.assertEqual(["a"], [p.id for p in banco.para_revisar()])
         self.assertEqual(1, banco.total_para_revisar())
-        banco.registrar(A, True, 0, 2.0)   # refez sem erro: sai da revisão
+        banco.registrar(A, True, 0, 2.0)   # refez sem erro: sai da fila de hoje
+        banco.registrar_revisao("a", True, 0)
         self.assertEqual(0, banco.total_para_revisar())
 
     def test_pulo_registrado_entra_na_revisao(self):
         banco = Banco(":memory:")
         banco.registrar(A, False, 1, 1.0)
+        banco.registrar_revisao("a", False, 1, pulou=True)
         self.assertEqual(1, banco.total_para_revisar())
 
     def test_desempenho_por_licao(self):

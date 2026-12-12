@@ -3,26 +3,32 @@ import random
 import sqlite3
 import time
 from datetime import date
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel,
-                               QMainWindow, QMessageBox, QPushButton,
-                               QStackedWidget, QVBoxLayout, QWidget)
+                               QGridLayout, QMainWindow, QMessageBox,
+                               QPushButton,
+                               QScrollArea, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
-from .componentes import (BadgeEstado, BarraProgresso, BotaoPrimario,
-                          BotaoSecundario, Card, NavegacaoLateral,
-                          PainelFeedback, definir_propriedade)
-from .curriculo import EXERCICIOS, LICOES, MINIMO, aprovado, liberada
+from .banco import REVISAO_ANDAMENTO
+from .componentes import (BadgeEstado, BarraProgresso, BlocoUnidade, BotaoPrimario,
+                          BotaoSecundario, CabecalhoTela, Card, CartaoLicao,
+                          NavegacaoLateral, PainelFeedback, definir_propriedade)
+from .curriculo import (DESCRICOES, EXERCICIOS, LICOES, MINIMO, UNIDADES,
+                        aprovado, liberada)
 from .estatisticas import linhas_estatisticas
 from .gamificacao import (CONQUISTAS, XP_COM_ERRO, XP_LICAO, XP_PERFEITO,
                            coletar, novas, progresso_nivel)
 from .historico import Navegador, posicoes
 from .importador import assinatura, carregar_por_licao
 from .puzzle import Sessao
-from .tela_trilha import DadosTrilha, TelaTrilha
-from .trilha import CONCLUIDA, estados_trilha, estado_base, mensagem_inicio
+from .revisao import (NIVEL_MAXIMO, FiltroRevisao, descrever_data, faixa_de_rating, motivo,
+                      nome_tema, resumo_da_sessao, temas_taticos)
+from .tela_revisao import DadosRevisao, TelaRevisao
+from .trilha_estado import (ATUAL, estados_das_licoes,
+                            mensagem_inicial, texto_base)
 from .temas import TEMA_PADRAO, TEMAS, estilo
 from .tabuleiro import Tabuleiro
 from .telas import (Resultado, TelaConfiguracoes, TelaEstatisticas,
@@ -30,7 +36,7 @@ from .telas import (Resultado, TelaConfiguracoes, TelaEstatisticas,
 
 class Janela(QMainWindow):
     (TELA_TRILHA, TELA_EXERCICIO, TELA_ESTATISTICAS, TELA_CONFIG,
-     TELA_RESULTADO) = range(5)
+     TELA_RESULTADO, TELA_REVISAO) = range(6)
 
     def __init__(self, banco, caminho=None):
         super().__init__()
@@ -46,6 +52,10 @@ class Janela(QMainWindow):
         self.caminho = None
         self.erro_base = None
         self.revisao = False
+        self.filtro_revisao = FiltroRevisao()  # último filtro usado na revisão
+        self.revelou = False       # espiou o melhor lance neste exercício
+        self._fechada = False      # a tentativa atual já foi para o agendamento
+        self.xp_sessao, self.tempos = 0, []
         self.nav = Navegador()   # qual lance do exercício está na tela
         self.dica_move = None    # seta de "melhor lance" a restaurar ao voltar ao presente
         # Um único timer: trocar de exercício cancela o lance pendente.
@@ -118,10 +128,88 @@ class Janela(QMainWindow):
         pagina_ex.addLayout(topo)
         pagina_ex.addLayout(corpo_ex, 1)
         self.exercicio = centro
-        self.trilha = TelaTrilha()
-        self.trilha.iniciar.connect(self.iniciar)
-        self.trilha.revisar.connect(self.iniciar_revisao)
-        self.trilha.escolher_base.connect(self._escolher)
+        self.trilha = QWidget(objectName="tela")
+        pagina = QVBoxLayout(self.trilha)
+        pagina.setContentsMargins(32, 24, 32, 24)
+        pagina.setSpacing(16)
+        # Cabeçalho: saudação, nível e sequência.
+        self.saudacao = CabecalhoTela("Vamos treinar?")
+        self.texto_nivel = QLabel(objectName="numero")
+        self.texto_nivel.setStyleSheet("font-size: 16px;")
+        self.barra_nivel = BarraProgresso(altura=14, tom="amarelo")
+        self.chama = BadgeEstado()
+        cab = Card()
+        cab_l = QGridLayout(cab)
+        cab_l.setContentsMargins(20, 16, 20, 16)
+        cab_l.addWidget(self.saudacao, 0, 0)
+        cab_l.addWidget(self.chama, 0, 1, Qt.AlignRight | Qt.AlignTop)
+        cab_l.addWidget(self.texto_nivel, 1, 0, 1, 2)
+        cab_l.addWidget(self.barra_nivel, 2, 0, 1, 2)
+
+        # Caminho de aprendizagem: um bloco por unidade, lições ligadas por linha.
+        conteudo = QWidget()
+        lista = QVBoxLayout(conteudo)
+        lista.setContentsMargins(0, 0, 12, 0)
+        lista.setSpacing(16)
+        self.cartoes, self.blocos = {}, {}
+        for nome, licoes in UNIDADES.items():
+            bloco = BlocoUnidade(nome, DESCRICOES.get(nome, ""))
+            lista.addWidget(bloco)
+            self.blocos[nome] = bloco
+            for licao in licoes:
+                cartao = CartaoLicao(licao)
+                cartao.aberta.connect(self.iniciar)
+                bloco.adicionar(cartao)
+                self.cartoes[licao.id] = cartao
+        lista.addStretch()
+        self.rolagem = QScrollArea(widgetResizable=True)
+        self.rolagem.setWidget(conteudo)
+        self.rolagem.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        # Cards de ação rápida ao lado da trilha.
+        self.card_revisao = Card("rosa")
+        rev = QVBoxLayout(self.card_revisao)
+        rev.setContentsMargins(16, 14, 16, 14)
+        rev.addWidget(QLabel("Revisar erros", objectName="unidade"))
+        self.texto_revisao = QLabel(wordWrap=True)
+        self.botao_revisao = BotaoPrimario("Iniciar revisão")
+        self.botao_revisao.clicked.connect(lambda: self.iniciar_revisao())
+        rev.addWidget(self.texto_revisao)
+        rev.addWidget(self.botao_revisao)
+        self.card_base = Card()
+        base = QVBoxLayout(self.card_base)
+        base.setContentsMargins(16, 14, 16, 14)
+        base.addWidget(QLabel("Base Lichess", objectName="unidade"))
+        self.aviso = QLabel(wordWrap=True)
+        self.botao_base = BotaoPrimario("Escolher base do Lichess")
+        self.botao_base.clicked.connect(self._escolher)
+        base.addWidget(self.aviso)
+        base.addWidget(self.botao_base)
+        self.card_conquistas = Card()
+        conq = QVBoxLayout(self.card_conquistas)
+        conq.setContentsMargins(16, 14, 16, 14)
+        conq.addWidget(QLabel("Conquistas", objectName="unidade"))
+        conq.addWidget(self.conquistas)
+        self.lateral = QVBoxLayout()
+        self.lateral.setSpacing(14)
+        self.lateral.addWidget(self.card_base)
+        self.lateral.addWidget(self.card_revisao)
+        self.lateral.addWidget(self.card_conquistas)
+        self.lateral.addStretch()
+        interior = QWidget()
+        interior.setLayout(self.lateral)
+        self.lateral.setContentsMargins(0, 0, 8, 0)
+        coluna_lateral = QScrollArea(widgetResizable=True)
+        coluna_lateral.setWidget(interior)
+        coluna_lateral.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        coluna_lateral.setFixedWidth(266)
+
+        pagina.addWidget(cab)
+        miolo = QHBoxLayout()
+        miolo.setSpacing(20)
+        miolo.addWidget(self.rolagem, 1)
+        miolo.addWidget(coluna_lateral)
+        pagina.addLayout(miolo, 1)
 
         self.pagina_estatisticas = TelaEstatisticas()
         self.pagina_config = TelaConfiguracoes(list(TEMAS))
@@ -130,6 +218,10 @@ class Janela(QMainWindow):
         self.pagina_config.zerar.connect(self.zerar_progresso)
         self.pagina_resultado = TelaResultado()
         self.pagina_resultado.acao.connect(self._acao_resultado)
+        self.pagina_revisao = TelaRevisao()
+        self.pagina_revisao.iniciar.connect(lambda f: self.iniciar_revisao(filtro=f))
+        self.pagina_revisao.continuar.connect(self.retomar_revisao)
+        self.pagina_revisao.filtros_alterados.connect(self._atualizar_disponiveis)
 
         self.telas = QStackedWidget()
         self.telas.addWidget(self.trilha)
@@ -137,6 +229,7 @@ class Janela(QMainWindow):
         self.telas.addWidget(self.pagina_estatisticas)
         self.telas.addWidget(self.pagina_config)
         self.telas.addWidget(self.pagina_resultado)
+        self.telas.addWidget(self.pagina_revisao)
         self.navegacao = NavegacaoLateral()
         self.navegacao.navegar.connect(self._navegar)
         # Setas rever lances. QShortcut vence os botões, que usariam as setas
@@ -168,7 +261,7 @@ class Janela(QMainWindow):
         self.mostrar_trilha()
 
     def _navegar(self, chave):
-        {"trilha": self.mostrar_trilha, "revisao": self.iniciar_revisao,
+        {"trilha": self.mostrar_trilha, "revisao": self.mostrar_revisao,
          "estatisticas": self.mostrar_estatisticas,
          "config": self.mostrar_configuracoes}[chave]()
 
@@ -203,39 +296,48 @@ class Janela(QMainWindow):
         concluidas = self.banco.licoes_concluidas()
         andamentos = self.banco.andamentos()
         contagens = {l.id: len(self.grupos.get(l.id, ())) for l in LICOES}
-        estados = estados_trilha(concluidas, andamentos, contagens)
-        xp = self.banco.xp_total()
-        nivel, no_nivel, exigido = progresso_nivel(xp)
-        dados = coletar(self.banco, date.today())
-        obtidas = self.banco.conquistas()
-        nomes = ", ".join(c.nome for c in CONQUISTAS if c.id in obtidas)
-        trilha_completa = all(e.estado == CONCLUIDA for e in estados.values())
-        pendentes = self.banco.total_para_revisar()
-        self.trilha.atualizar(DadosTrilha(
-            estados=estados,
-            nivel=nivel,
-            xp=xp,
-            no_nivel=no_nivel,
-            exigido=exigido,
-            dias=dados.sequencia,
-            mensagem=mensagem_inicio(not any(self.grupos.values()),
-                                     trilha_completa, dados.sequencia,
-                                     date.today() in self.banco.dias_estudados()),
-            pendentes=pendentes,
-            base=estado_base(self.grupos, self.caminho, self.erro_base,
-                             Path(self.caminho).name if self.caminho else ""),
-            conquistas=f"Conquistas {len(obtidas)}/{len(CONQUISTAS)}: "
-                       f"{nomes or 'nenhuma ainda'}",
-        ))
-        self.navegacao.definir_revisao(pendentes)
+        estados = estados_das_licoes(LICOES, concluidas, andamentos, contagens)
+        for licao in LICOES:
+            e = estados[licao.id]
+            self.cartoes[licao.id].definir(e.estado, e.clicavel, e.percentual)
+        for nome, licoes in UNIDADES.items():
+            feitas = sum(l.id in concluidas for l in licoes)
+            atual = any(estados[l.id].estado == ATUAL for l in licoes)
+            self.blocos[nome].definir_progresso(feitas, len(licoes), atual)
+        faltam = [l.nome for l in LICOES if contagens[l.id] < EXERCICIOS]
+        tem_base = any(self.grupos.values())
+        texto, tom = texto_base(tem_base, sum(contagens.values()), faltam, self.erro_base)
+        self.aviso.setText(texto)
+        self.card_base.definir_tom(tom)
+        self.botao_base.setProperty("variante", "" if not tem_base else "secundario")
+        self.botao_base.style().unpolish(self.botao_base)
+        self.botao_base.style().polish(self.botao_base)
+        # Sem base, o card da base é o destaque; com base, ele cede o topo.
+        self.lateral.insertWidget(0 if not tem_base else 1, self.card_base)
+        QTimer.singleShot(0, self._rolar_ate_atual)
+        resumo = self.banco.obter_resumo_revisao()
+        pendentes = resumo["pendentes"]
+        self.texto_revisao.setText(
+            f"{pendentes} exercício(s) para revisar. A revisão não altera o desbloqueio."
+            if pendentes else "Nenhum exercício pendente. Bom trabalho!")
+        self.botao_revisao.setEnabled(pendentes > 0)
+        self.navegacao.definir_revisao(pendentes, resumo["futuros"])
         self.navegacao.marcar("trilha")
         self.telas.setCurrentIndex(self.TELA_TRILHA)
+
+    def _rolar_ate_atual(self):
+        for licao in LICOES:
+            cartao = self.cartoes[licao.id]
+            if cartao.estado == ATUAL and cartao.isVisible():
+                self.rolagem.ensureWidgetVisible(cartao, 0, 80)
+                return
 
     def mostrar_estatisticas(self):
         self._atualizar_cabecalho()
         self.pagina_estatisticas.definir(
             self.banco.resumo(), self.banco.desempenho_por_licao(), LICOES,
-            coletar(self.banco, date.today()), self.banco.xp_total())
+            coletar(self.banco, date.today()), self.banco.xp_total(),
+            self.banco.obter_resumo_revisao())
         self.navegacao.marcar("estatisticas")
         self.telas.setCurrentIndex(self.TELA_ESTATISTICAS)
 
@@ -273,18 +375,97 @@ class Janela(QMainWindow):
             return
         self.mostrar_trilha()
 
-    def iniciar_revisao(self):
-        """Refaz os exercícios errados ou pulados. Não afeta o desbloqueio de lições."""
-        puzzles = self.banco.para_revisar(EXERCICIOS)
+    def _rating_foco(self):
+        """Meio da faixa da lição atual da trilha (referência dos filtros de rating)."""
+        feitas = self.banco.licoes_concluidas()
+        atual = next((l for l in LICOES if l.id not in feitas), LICOES[-1])
+        return (atual.rating_min + atual.rating_max) // 2
+
+    def _listar_revisao(self, filtro, limite):
+        minimo, maximo = faixa_de_rating(filtro, foco := self._rating_foco())
+        return self.banco.listar_revisoes(
+            limite, filtro.tema, minimo, maximo, rating_foco=foco,
+            ordem=filtro.ordem, antecipar=filtro.antecipar)
+
+    def _atualizar_disponiveis(self, filtro):
+        self.pagina_revisao.definir_disponiveis(len(self._listar_revisao(filtro, 10 ** 6)))
+
+    def _sessao_salva(self):
+        """(ids, posição, acertos) da sessão pausada, se ainda for válida."""
+        salvo = self.banco.andamento(REVISAO_ANDAMENTO)
+        if not salvo:
+            return None
+        ids, posicao, acertos = salvo
+        if len(self.banco.puzzles_por_id(ids)) != len(ids) or posicao >= len(ids):
+            self.banco.limpar_andamento(REVISAO_ANDAMENTO)
+            return None
+        return ids, posicao, acertos
+
+    def atualizar_resumo_revisao(self):
+        """Lê o resumo no banco e entrega à tela (a tela nunca lê o banco)."""
+        hoje = date.today()
+        r = self.banco.obter_resumo_revisao(hoje)
+        urgente = r["mais_urgente"]
+        salva = self._sessao_salva()
+        self.pagina_revisao.definir(DadosRevisao(
+            atrasados=r["atrasados"], para_hoje=r["para_hoje"], novos=r["novos"],
+            dominados=r["dominados"], temas=r["temas"],
+            sequencia_dias=coletar(self.banco, hoje).sequencia, futuros=r["futuros"],
+            em_revisao=r["total"], proxima=descrever_data(r["proxima"], hoje) if r["proxima"] else "",
+            foco=r["foco"] or "", motivo=motivo(urgente, hoje) if urgente else "",
+            revisados_hoje=r["revisados_hoje"],
+            sessao_salva=f"{salva[1]} de {len(salva[0])}" if salva else ""))
+        self._atualizar_disponiveis(self.pagina_revisao.filtro())
+        self.navegacao.definir_revisao(r["pendentes"], r["futuros"])
+
+    def mostrar_revisao(self):
+        self.timer.stop()
+        self._atualizar_cabecalho()
+        self.atualizar_resumo_revisao()
+        self.navegacao.marcar("revisao")
+        self.telas.setCurrentIndex(self.TELA_REVISAO)
+
+    def iniciar_revisao(self, tema=None, limite=10, filtro=None):
+        """Sessão de revisão: os mais urgentes primeiro. Não afeta a trilha."""
+        filtro = filtro or FiltroRevisao(tema=tema, limite=limite)
+        puzzles = self._listar_revisao(filtro, filtro.limite)
         if not puzzles:
             return
+        self.filtro_revisao = filtro
+        self._abrir_revisao(puzzles, 0, 0)
+        self._guardar_andamento()
+
+    def retomar_revisao(self):
+        salva = self._sessao_salva()
+        if salva:
+            ids, posicao, acertos = salva
+            self._abrir_revisao(self.banco.puzzles_por_id(ids), posicao, acertos)
+
+    def _abrir_revisao(self, puzzles, posicao, acertos):
         self.revisao, self.licao = True, None
-        self.puzzles, self.posicao, self.acertos = puzzles, 0, 0
+        self.puzzles, self.posicao, self.acertos = puzzles, posicao, acertos
+        self.xp_sessao, self.tempos = 0, []
         self.explicacao.setText("Refaça os exercícios que você errou ou pulou. "
                                 "A revisão não altera o desbloqueio das lições.")
         self.navegacao.marcar("revisao")
         self.telas.setCurrentIndex(self.TELA_EXERCICIO)
         self._carregar_exercicio()
+
+    def finalizar_revisao(self):
+        self.timer.stop()
+        try:
+            self.banco.limpar_andamento(REVISAO_ANDAMENTO)
+            estados = self.banco.estados_revisao(p.id for p in self.puzzles)
+        except sqlite3.Error:
+            estados = []
+        detalhes = resumo_da_sessao(estados, date.today())
+        if self.tempos:
+            detalhes.append(f"Tempo médio: {sum(self.tempos) / len(self.tempos):.0f} s"
+                            f"  ·  melhor: {min(self.tempos):.0f} s")
+        self._mostrar_resultado(Resultado(
+            "revisao", self.acertos, len(self.puzzles),
+            xp_linhas=[f"+{self.xp_sessao} XP"] if self.xp_sessao else [],
+            detalhes=detalhes, tem_pendentes=self._ha_pendentes()))
 
     def iniciar(self, licao):
         self.revisao = False
@@ -321,12 +502,11 @@ class Janela(QMainWindow):
         return True
 
     def _guardar_andamento(self, posicao=None):
-        if self.revisao:
-            return  # a revisão não tem andamento salvo
         posicao = self.posicao if posicao is None else posicao
         try:
             self.banco.salvar_andamento(
-                self.licao.id, [p.id for p in self.puzzles], posicao, self.acertos)
+                REVISAO_ANDAMENTO if self.revisao else self.licao.id,
+                [p.id for p in self.puzzles], posicao, self.acertos)
         except sqlite3.Error as erro:
             self._aviso_erro(f"Progresso não salvo: {erro}. Tente de novo ou feche outros programas que usam o arquivo.")
 
@@ -335,14 +515,14 @@ class Janela(QMainWindow):
         puzzle = self.puzzles[self.posicao]
         self.sessao = Sessao(puzzle)
         self.tentativa, self.inicio = None, time.monotonic()
-        self.contado = False
+        self.contado, self.revelou, self._fechada = False, False, False
         self._mostrar_progresso()
         cor = self.sessao.cor_do_jogador
         self.situacao.setText("⚪ Brancas jogam" if cor else "⚫ Pretas jogam")
         self.nome_licao.setText("Revisão inteligente" if self.revisao else self.licao.nome)
         self.selo_revisao.setVisible(self.revisao)
         self.contador.setText(f"Exercício {self.posicao + 1} de {len(self.puzzles)}")
-        self.info.setText(f"Dificuldade (rating): {puzzle.rating}")
+        self.info.setText(self._texto_info(puzzle))
         definir_propriedade(self.exercicio, "modo", "revisao" if self.revisao else "")
         self._modo_botao(resolvido=False)
         self._atualizar_status_exercicio()
@@ -353,11 +533,46 @@ class Janela(QMainWindow):
         self._exibir(animar=False)
         self.timer.start()
 
+    def _texto_info(self, puzzle, resolvido=False):
+        texto = f"Dificuldade (rating): {puzzle.rating}"
+        if not self.revisao:
+            return texto
+        try:
+            estado = self.banco.estado_revisao(puzzle.id)
+        except sqlite3.Error:
+            estado = None
+        if estado:
+            texto += (f"\nHistórico: {estado['erros']} erro(s) · nível {estado['nivel']}"
+                      f" de {NIVEL_MAXIMO}")
+        if resolvido:  # o tema só aparece depois de resolver, para não entregar o padrão
+            temas = [nome_tema(t) for t in temas_taticos(puzzle.themes)]
+            if temas:
+                texto += "\nTemas: " + ", ".join(temas)
+        return texto
+
+    def _fechar_tentativa(self, pulou=False):
+        """Entrega ao agendamento da revisão o resultado final da tentativa (uma vez)."""
+        if self.sessao is None or self._fechada:
+            return
+        self._fechada = True
+        try:
+            self.banco.registrar_revisao(
+                self.sessao.puzzle.id, self.sessao.resolvido, self.sessao.erros,
+                pulou=pulou, revelou_lance=self.revelou)
+        except sqlite3.Error as erro:
+            self._aviso_erro(f"Progresso não salvo: {erro}. Tente de novo ou feche outros programas que usam o arquivo.")
+
+    def closeEvent(self, evento):
+        if self.telas.currentIndex() == self.TELA_EXERCICIO:
+            self._fechar_tentativa()  # errou e fechou: o exercício não se perde
+        super().closeEvent(evento)
+
     def _avancar(self):
         # Se resolveu, o exercício já foi contado e salvo em _tentar.
         # Pular não conta como acerto e entra na revisão.
         if not self.sessao.resolvido:
             self._registrar_pulo()
+            self._fechar_tentativa(pulou=True)
         self.posicao += 1
         if self.posicao < len(self.puzzles):
             self._guardar_andamento()
@@ -377,8 +592,7 @@ class Janela(QMainWindow):
         self.timer.stop()
         total = len(self.puzzles)
         if self.revisao:
-            self._mostrar_resultado(Resultado(
-                "revisao", self.acertos, total, tem_pendentes=self._ha_pendentes()))
+            self.finalizar_revisao()
             return
         linhas, proxima, aviso = [], None, ""
         passou = aprovado(self.acertos)
@@ -427,7 +641,9 @@ class Janela(QMainWindow):
         if chave == "tentar" and self.licao:
             self.iniciar(self.licao)
         elif chave == "revisar":
-            self.iniciar_revisao()
+            self.iniciar_revisao(filtro=self.filtro_revisao if self.revisao else None)
+        elif chave == "voltar_revisao":
+            self.mostrar_revisao()
         else:
             self.mostrar_trilha()
 
@@ -454,6 +670,15 @@ class Janela(QMainWindow):
         nivel, no_nivel, exigido = progresso_nivel(xp)
         dias = coletar(self.banco, date.today()).sequencia
         self.navegacao.definir_status(nivel, xp, no_nivel, exigido, dias)
+        self.texto_nivel.setText(f"Nível {nivel} — {no_nivel} / {exigido} XP")
+        self.barra_nivel.definir(no_nivel, exigido)
+        self.chama.definir(f"🔥 {dias} dia(s)", "amarelo" if dias else "cinza")
+        self.saudacao.definir("Vamos treinar?", mensagem_inicial(
+            any(self.grupos.values()), dias))
+        obtidas = self.banco.conquistas()
+        nomes = ", ".join(c.nome for c in CONQUISTAS if c.id in obtidas)
+        self.conquistas.setText(
+            f"Conquistas {len(obtidas)}/{len(CONQUISTAS)}: {nomes or 'nenhuma ainda'}")
 
     def _conceder(self, xp, motivo, ref):
         """Dá XP (uma vez por exercício/lição). Devolve (ganhou, nível novo ou None,
@@ -477,6 +702,8 @@ class Janela(QMainWindow):
         if ganho is None:
             return ""
         ganhou, novo_nivel, obtidas = ganho
+        if ganhou:
+            self.xp_sessao += xp
         texto = f"  +{xp} XP" if ganhou else ""
         if novo_nivel:
             texto += f"\nNível {novo_nivel}!"
@@ -521,7 +748,11 @@ class Janela(QMainWindow):
     def _sair(self):
         if self._tem_progresso() and not self._confirmar_saida():
             return
-        self.mostrar_trilha()
+        self._fechar_tentativa()
+        if self.revisao:
+            self.mostrar_revisao()
+        else:
+            self.mostrar_trilha()
 
     def _exibir(self, animar=True, desfazendo=None):
         """Mostra no tabuleiro a posição escolhida em self.nav (só se joga na atual)."""
@@ -574,6 +805,7 @@ class Janela(QMainWindow):
         if not self.sessao.vez_do_jogador:
             return
         move = self.sessao.revelar()  # conta como erro: o exercício não fica "limpo"
+        self.revelou = True
         self._salvar()
         self.dica_move = move
         self.tabuleiro.mostrar_dica(move)
@@ -596,6 +828,11 @@ class Janela(QMainWindow):
         if self.sessao.resolvido:
             erros = self.sessao.erros
             bonus = ""
+            self._fechar_tentativa()
+            if self.revisao:
+                self.info.setText(self._texto_info(self.sessao.puzzle, resolvido=True))
+                if not erros:
+                    self.tempos.append(time.monotonic() - self.inicio)
             if not self.contado:  # conta e salva já, para não perder se fechar agora
                 self.contado = True
                 self.acertos += not erros

@@ -25,12 +25,13 @@ class Resultado:
     proxima: str | None = None      # lição recém-desbloqueada
     tem_pendentes: bool = False     # há exercícios para revisar
     aviso: str = ""                 # erro explícito, com ação de recuperação
+    detalhes: list = field(default_factory=list)  # linhas extras (ex.: quando voltam)
 
 
 class TelaResultado(QWidget):
     """Tela dedicada ao fim da lição ou da revisão."""
 
-    acao = Signal(str)  # continuar | revisar | tentar | trilha
+    acao = Signal(str)  # continuar | revisar | voltar_revisao | tentar | trilha
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -50,6 +51,7 @@ class TelaResultado(QWidget):
         self.selos.setAlignment(Qt.AlignCenter)
         self.extras = QVBoxLayout()
         self.extras.setAlignment(Qt.AlignCenter)
+        self.detalhes = QVBoxLayout()
         self.proxima = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
         self.aviso = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
         self.aviso.setProperty("estado", "erro")
@@ -62,6 +64,7 @@ class TelaResultado(QWidget):
             coluna.addWidget(w)
         coluna.addLayout(self.selos)
         coluna.addLayout(self.extras)
+        coluna.addLayout(self.detalhes)
         for w in (self.proxima, self.aviso):
             coluna.addWidget(w)
         coluna.addSpacing(8)
@@ -88,6 +91,7 @@ class TelaResultado(QWidget):
     def definir(self, r: Resultado):
         self._limpar(self.selos)
         self._limpar(self.extras)
+        self._limpar(self.detalhes)
         if r.tipo == "aprovado":
             icone, titulo, tom = "🎉", "Lição concluída!", "verde"
             mensagem = "Você passou desta lição. Continue assim!"
@@ -95,9 +99,13 @@ class TelaResultado(QWidget):
             textos = ("Continuar jornada", "Revisar resultado")
         elif r.tipo == "revisao":
             icone, titulo, tom = "✅", "Revisão concluída", "rosa"
-            mensagem = f"{r.acertos} de {r.total} exercícios corrigidos sem erro."
-            self._acoes = ("trilha", "revisar")
-            textos = ("Voltar à trilha", "Revisar de novo")
+            mensagem = f"{r.acertos} de {r.total} resolvidos sem erro"
+            if r.tem_pendentes:
+                self._acoes = ("revisar", "voltar_revisao")
+                textos = ("Continuar revisando", "Voltar à revisão")
+            else:
+                self._acoes = ("voltar_revisao", "voltar_revisao")
+                textos = ("Voltar à revisão", "")
         else:
             icone, titulo, tom = "💪", "Quase lá!", "azul"
             mensagem = f"Você precisa de {r.minimo} acertos. Tente novamente."
@@ -114,6 +122,9 @@ class TelaResultado(QWidget):
             selo = BadgeEstado(f"⭐ {linha}" if i == 0 else linha,
                                "amarelo" if i == 0 else "roxo")
             (self.selos if i == 0 else self.extras).addWidget(selo, 0, Qt.AlignCenter)
+        for linha in r.detalhes:
+            self.detalhes.addWidget(QLabel(linha, objectName="subtitulo",
+                                           alignment=Qt.AlignCenter))
         self.proxima.setText(f"🔓 Próxima lição desbloqueada: {r.proxima}" if r.proxima else "")
         self.proxima.setVisible(bool(r.proxima))
         self.aviso.setText(r.aviso)
@@ -122,7 +133,9 @@ class TelaResultado(QWidget):
         self.secundario.setText(textos[1])
         definir_propriedade(self.primario, "variante", "sucesso" if r.tipo == "aprovado" else "")
         # "Revisar" só faz sentido se houver o que revisar.
-        self.secundario.setVisible(not (self._acoes[1] == "revisar" and not r.tem_pendentes))
+        self.secundario.setVisible(
+            not (self._acoes[1] == "revisar" and not r.tem_pendentes)
+            and not (r.tipo == "revisao" and not r.tem_pendentes))
         self._pulo.stop()
         self._pulo.start()
 
@@ -136,6 +149,15 @@ class TelaEstatisticas(QWidget):
              ("unidades", "🏆", "Unidades completas", "Todas as lições feitas", "roxo"),
              ("sequencia", "🔥", "Sequência atual", "Dias seguidos estudando", "amarelo"),
              ("xp", "⭐", "XP total", "Pontos de experiência", "amarelo"))
+
+    CARDS_REVISAO = (
+        ("rev_realizadas", "🔁", "Revisões realizadas", "Tentativas depois do erro", "rosa"),
+        ("rev_dominadas", "✔", "Puzzles dominados", "Saíram da fila", "verde"),
+        ("rev_taxa", "🎯", "Acerto sem erro", "Das revisões feitas", "azul"),
+        ("rev_retomada", "↩", "Taxa de retomada", "Puzzles já refeitos com acerto", ""),
+        ("rev_tempo", "⏱", "Tempo médio", "Em revisões sem erro", ""),
+        ("rev_programadas", "📅", "Programadas", "Em datas futuras", "roxo"),
+        ("rev_atrasadas", "⚠", "Atrasadas", "Fora do prazo", "amarelo"))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -156,7 +178,15 @@ class TelaEstatisticas(QWidget):
             self.cards[chave] = card
             grade.addWidget(card, i // 3, i % 3)
         coluna.addLayout(grade)
-        coluna.addWidget(QLabel("PRECISÃO POR TEMA", objectName="secao"))
+        coluna.addWidget(QLabel("REVISÃO", objectName="secao"))
+        grade_rev = QGridLayout()
+        grade_rev.setSpacing(14)
+        for i, (chave, icone, titulo, desc, tom) in enumerate(self.CARDS_REVISAO):
+            card = CardEstatistica(icone, titulo, desc, tom)
+            self.cards[chave] = card
+            grade_rev.addWidget(card, i // 3, i % 3)
+        coluna.addLayout(grade_rev)
+        coluna.addWidget(QLabel("PRECISÃO POR FAIXA DE RATING", objectName="secao"))
         self.temas = QVBoxLayout()
         self.temas.setSpacing(10)
         coluna.addLayout(self.temas)
@@ -166,7 +196,7 @@ class TelaEstatisticas(QWidget):
         rolagem.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         raiz.addWidget(rolagem, 1)
 
-    def definir(self, resumo, desempenho, licoes, estat, xp):
+    def definir(self, resumo, desempenho, licoes, estat, xp, revisao=None):
         """resumo=(tentativas, resolvidas, sem erro); desempenho={id: (n, certos)};
         estat = gamificacao.Estatisticas."""
         tentativas, resolvidas, sem_erro = resumo
@@ -174,6 +204,16 @@ class TelaEstatisticas(QWidget):
                    "licoes": estat.licoes, "unidades": estat.unidades,
                    "sequencia": estat.sequencia, "xp": xp}
         for chave, valor in valores.items():
+            self.cards[chave].definir(valor)
+        r = revisao or {}
+        pct = lambda v: "—" if v is None else f"{round(v * 100)}%"
+        tempo = r.get("tempo_medio")
+        for chave, valor in {
+                "rev_realizadas": r.get("realizadas", 0), "rev_dominadas": r.get("dominados", 0),
+                "rev_taxa": pct(r.get("taxa_limpa")), "rev_retomada": pct(r.get("retomada")),
+                "rev_tempo": "—" if tempo is None else f"{tempo:.0f} s",
+                "rev_programadas": r.get("futuros", 0),
+                "rev_atrasadas": r.get("atrasados", 0)}.items():
             self.cards[chave].definir(valor)
         while self.temas.count():
             widget = self.temas.takeAt(0).widget()

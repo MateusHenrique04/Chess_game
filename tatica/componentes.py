@@ -152,30 +152,25 @@ class NavegacaoLateral(QFrame):
         self.barra.definir(no_nivel, exigido)
         self.sequencia.setText(f"🔥 Sequência: {dias} dia(s)")
 
-    def definir_revisao(self, pendentes):
+    def definir_revisao(self, pendentes, futuros=0):
+        """Mostra a contagem de hoje; só desativa se não há nada hoje nem depois."""
         botao = self.itens["revisao"]
         botao.setText(f"🔁  Revisão ({pendentes})" if pendentes else "🔁  Revisão")
-        botao.setEnabled(pendentes > 0)
+        botao.setEnabled(pendentes > 0 or futuros > 0)
 
 
 class CartaoLicao(QWidget):
     """Círculo da lição + nome + selo. Estado nunca depende só da cor:
     cada um tem ícone/texto próprio (✓, ▶, ♞, %, 🔒) e um selo."""
 
-    clicada = Signal(object)  # a lição clicada
+    aberta = Signal(object)  # a lição clicada
     LARGURA = 170
-    LADO = 68
-    LADO_DESTAQUE = 82
     ICONES = {"concluida": "✓", "atual": "▶", "disponivel": "♞",
               "andamento": "♞", "bloqueada": "🔒", "sem_exercicios": "🔒"}
-    SITUACOES = {
-        "concluida": ("Concluída", "verde"),
-        "atual": ("Continuar", "azul"),
-        "disponivel": ("Disponível", ""),
-        "andamento": ("Em andamento", "azul"),
-        "bloqueada": ("Bloqueada", "cinza"),
-        "sem_exercicios": ("Sem exercícios", "amarelo"),
-    }
+    SELOS = {"concluida": ("Concluída", "verde"), "atual": ("CONTINUAR", "azul"),
+             "disponivel": ("", ""), "andamento": ("Em andamento", "azul"),
+             "bloqueada": ("Bloqueada", "cinza"),
+             "sem_exercicios": ("Sem exercícios", "amarelo")}
 
     def __init__(self, licao, parent=None):
         super().__init__(parent)
@@ -185,55 +180,37 @@ class CartaoLicao(QWidget):
         coluna.setContentsMargins(0, 4, 0, 4)
         coluna.setSpacing(6)
         self.botao = QPushButton(objectName="licao")
-        self.botao.clicked.connect(lambda: self.clicada.emit(self.licao))
-        self.botao.setFixedSize(self.LADO, self.LADO)
+        self.botao.clicked.connect(lambda: self.aberta.emit(self.licao))
         self.nome = QLabel(licao.nome, objectName="nomelicao", wordWrap=True)
         self.nome.setAlignment(Qt.AlignCenter)
-        self.situacao = QLabel(objectName="subtitulo", wordWrap=True)
-        self.situacao.setAlignment(Qt.AlignCenter)
-        self.etiqueta = BadgeEstado()
+        self.selo = BadgeEstado()
         coluna.addWidget(self.botao, 0, Qt.AlignHCenter)
         coluna.addWidget(self.nome)
-        coluna.addWidget(self.situacao)
-        coluna.addWidget(self.etiqueta, 0, Qt.AlignHCenter)
-        self._animacao = None
+        coluna.addWidget(self.selo, 0, Qt.AlignHCenter)
+        self._pulso = None
 
-    def definir(self, estado, destaque=False, andamento=None):
+    def definir(self, estado, clicavel, percentual=None):
         self.estado = estado
         icone = self.ICONES[estado]
-        percentual = self._percentual(andamento)
-        com_pct = percentual is not None and estado == "andamento"
+        com_pct = percentual is not None and estado in ("atual", "andamento")
         self.botao.setText(f"{percentual}%" if com_pct else icone)
         self.botao.setProperty("pct", "1" if com_pct else "0")
         definir_propriedade(self.botao, "estado", estado)
-        self.botao.setEnabled(estado not in ("bloqueada", "sem_exercicios"))
-        texto, tom = self.SITUACOES[estado]
+        self.botao.setEnabled(clicavel)
+        texto, tom = self.SELOS[estado]
         if com_pct and estado == "andamento":
-            texto = f"Em andamento {andamento[0]}/{andamento[1]} ({percentual}%)"
-        self.situacao.setText(texto)
-        self.etiqueta.definir("CONTINUAR" if destaque else "", "azul")
-        self.etiqueta.setVisible(destaque)
-        descricao = f"{self.licao.nome}: {texto}"
+            texto = f"Em andamento {percentual}%"
+        self.selo.definir(texto, tom or "cinza")
+        descricao = f"{self.licao.nome}: {texto or 'Disponível'}"
         self.botao.setAccessibleName(descricao)
         self.botao.setToolTip(descricao)
-        self.botao.setFixedSize(
-            self.LADO_DESTAQUE if destaque else self.LADO,
-            self.LADO_DESTAQUE if destaque else self.LADO,
-        )
-        self._pulsar(destaque)
-
-    @staticmethod
-    def _percentual(andamento):
-        if not andamento or andamento[1] <= 0:
-            return None
-        feitos, total = andamento
-        return round(100 * min(feitos, total) / total)
+        self._pulsar(estado == "atual")
 
     def _pulsar(self, ligar):
         """Sombra azul que respira: só na lição atual."""
-        if self._animacao:
-            self._animacao.stop()
-            self._animacao = None
+        if self._pulso:
+            self._pulso.stop()
+            self._pulso = None
         if not ligar:
             self.botao.setGraphicsEffect(None)
             return
@@ -242,24 +219,13 @@ class CartaoLicao(QWidget):
         efeito.setOffset(0, 6)
         efeito.setBlurRadius(18)
         self.botao.setGraphicsEffect(efeito)
-        self._animacao = QPropertyAnimation(efeito, b"blurRadius", self)
-        self._animacao.setStartValue(14)
-        self._animacao.setKeyValueAt(0.5, 38)
-        self._animacao.setEndValue(14)
-        self._animacao.setDuration(1600)
-        self._animacao.setLoopCount(-1)
-        self._animacao.start()
-
-
-class ConectorTrilha(QFrame):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("conector")
-        self.setFixedHeight(22)
-        self.definir(False)
-
-    def definir(self, feito):
-        definir_propriedade(self, "feito", bool(feito))
+        self._pulso = QPropertyAnimation(efeito, b"blurRadius", self)
+        self._pulso.setStartValue(14)
+        self._pulso.setKeyValueAt(0.5, 38)
+        self._pulso.setEndValue(14)
+        self._pulso.setDuration(1600)
+        self._pulso.setLoopCount(-1)
+        self._pulso.start()
 
 
 class BlocoUnidade(Card):

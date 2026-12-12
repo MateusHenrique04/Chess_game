@@ -77,7 +77,7 @@ class TestResultado(Base):
         self.fazer_licao(LICOES[0], 10)
         self.j.pagina_resultado.primario.click()
         self.assertEqual(self.j.TELA_TRILHA, self.j.telas.currentIndex())
-        self.assertEqual("atual", self.j.trilha.cartoes[LICOES[1].id].estado)
+        self.assertEqual("atual", self.j.cartoes[LICOES[1].id].estado)
 
     def test_nao_aprovado_e_encorajador(self):
         self.fazer_licao(LICOES[0], MINIMO - 1)
@@ -204,8 +204,7 @@ class TestConfiguracoes(Base):
 
     def test_mostra_versao(self):
         from tatica import __version__
-        textos = [l.text() for l in self.j.pagina_config.findChildren(
-            type(self.j.trilha.cabecalho.titulo))]
+        textos = [l.text() for l in self.j.pagina_config.findChildren(type(self.j.saudacao.titulo))]
         self.assertTrue(any(__version__ in t for t in textos))
 
 
@@ -213,11 +212,11 @@ class TestErroAoAbrirBase(Base):
     def test_arquivo_invalido_mostra_erro_no_card_da_base(self):
         j = self.j
         j.abrir_base("/caminho/que/nao/existe.csv")
-        self.assertIn("Não foi possível abrir a base", j.trilha.base_titulo.text())
-        self.assertIn("Escolha outro arquivo", j.trilha.base_texto.text())
-        self.assertEqual("rosa", j.trilha.card_base.property("tom"))
+        self.assertIn("Não foi possível abrir a base", j.aviso.text())
+        self.assertIn("Escolha outro arquivo", j.aviso.text())
+        self.assertEqual("rosa", j.card_base.property("tom"))
         j.abrir_base(Path(__file__).parent.parent / "dados" / "exemplo.csv")
-        self.assertNotIn("Não foi possível", j.trilha.base_titulo.text())
+        self.assertNotIn("Não foi possível", j.aviso.text())
 
 
 class TestAtualizacaoRepetida(Base):
