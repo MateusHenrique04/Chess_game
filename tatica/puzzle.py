@@ -46,6 +46,13 @@ class Sessao:
         self.indice += 1
         return move
 
+    def revelar(self) -> chess.Move:
+        """Devolve o melhor lance atual. Conta como erro: a tentativa deixa de ser limpa."""
+        if not self.vez_do_jogador:
+            raise RuntimeError("Não é a vez do jogador")
+        self.erros = max(self.erros, 1)
+        return self.board.parse_uci(self.puzzle.moves[self.indice])
+
     def tentar(self, move: chess.Move) -> bool:
         """Aplica o lance se estiver correto; senão, a posição não muda."""
         if not self.vez_do_jogador or move not in self.board.legal_moves:

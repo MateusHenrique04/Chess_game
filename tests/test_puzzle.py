@@ -34,6 +34,18 @@ class TestPuzzle(unittest.TestCase):
         self.assertTrue(s.tentar(chess.Move.from_uci("b1b8")))
         self.assertTrue(s.resolvido)
 
+    def test_revelar_devolve_o_lance_certo_e_conta_como_erro(self):
+        s = Sessao(carregar(BASE)[0])
+        with self.assertRaises(RuntimeError):  # ainda é a vez do adversário
+            s.revelar()
+        s.jogar_adversario()
+        antes = s.board.fen()
+        self.assertEqual(s.puzzle.moves[1], s.revelar().uci())
+        self.assertEqual(antes, s.board.fen())  # só mostra, não joga
+        self.assertEqual(1, s.erros)
+        self.assertTrue(s.tentar(chess.Move.from_uci(s.puzzle.moves[1])))
+        self.assertEqual(1, s.erros)  # revelar não acumula erros
+
 
 if __name__ == "__main__":
     unittest.main()

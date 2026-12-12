@@ -1,6 +1,7 @@
 import unittest
 
-from tatica.curriculo import LICOES, UNIDADES, aprovado, liberada
+from tatica.curriculo import (LICOES, RATING_FINAL, RATING_INICIAL, UNIDADES, aprovado,
+                              liberada)
 
 
 class TestCurriculo(unittest.TestCase):
@@ -24,3 +25,14 @@ class TestCurriculo(unittest.TestCase):
         ultima_da_1 = list(UNIDADES.values())[0][-1]
         self.assertFalse(liberada(primeira_da_2, set()))
         self.assertTrue(liberada(primeira_da_2, {ultima_da_1.id}))
+
+
+class TestTrilhaPorRating(unittest.TestCase):
+    def test_faixas_crescem_sem_buracos_nem_sobreposicao(self):
+        for anterior, atual in zip(LICOES, LICOES[1:]):
+            self.assertEqual(anterior.rating_max, atual.rating_min)
+
+    def test_cobre_todo_o_intervalo_e_nao_tem_tema(self):
+        self.assertEqual(RATING_INICIAL, LICOES[0].rating_min)
+        self.assertEqual(RATING_FINAL, LICOES[-1].rating_max)
+        self.assertTrue(all(l.tema is None for l in LICOES))

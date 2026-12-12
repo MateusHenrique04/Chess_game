@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .puzzle import Puzzle
 
+LIMITE_POR_LICAO = 1000  # puzzles guardados por lição (cada lição sorteia 10 deles)
+
 
 def _abrir(caminho: Path):
     if caminho.suffix != ".zst":
@@ -35,8 +37,9 @@ def carregar(caminho, rating_min=600, rating_max=2000, limite=2000) -> list[Puzz
     return puzzles
 
 
-def carregar_por_licao(caminho, licoes, limite=200, popularidade_min=80) -> dict:
-    """Uma única passada pela base, separando puzzles de cada lição."""
+def carregar_por_licao(caminho, licoes, limite=LIMITE_POR_LICAO, popularidade_min=80) -> dict:
+    """Uma única passada pela base, separando puzzles de cada lição (faixa de
+    rating; tema só se a lição definir um)."""
     grupos = {licao.id: [] for licao in licoes}
     with _abrir(Path(caminho)) as arquivo:
         for linha in csv.DictReader(arquivo):
@@ -45,7 +48,7 @@ def carregar_por_licao(caminho, licoes, limite=200, popularidade_min=80) -> dict
             rating, temas = int(linha["Rating"]), linha["Themes"].split()
             for licao in licoes:
                 grupo = grupos[licao.id]
-                if (len(grupo) < limite and licao.tema in temas
+                if (len(grupo) < limite and (licao.tema is None or licao.tema in temas)
                         and licao.rating_min <= rating <= licao.rating_max):
                     grupo.append(Puzzle(
                         linha["PuzzleId"], linha["FEN"], tuple(linha["Moves"].split()),
@@ -56,7 +59,7 @@ def carregar_por_licao(caminho, licoes, limite=200, popularidade_min=80) -> dict
     return grupos
 
 
-def assinatura(caminho, licoes, limite=200, popularidade_min=80) -> str:
+def assinatura(caminho, licoes, limite=LIMITE_POR_LICAO, popularidade_min=80) -> str:
     """Identifica "esta base + este currículo + estes filtros".
 
     Se mudar (outro arquivo, lição nova, faixa de rating alterada), o cache

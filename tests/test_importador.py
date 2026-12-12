@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from tatica.curriculo import LICOES
+from tatica.curriculo import LICOES, Licao
 from tatica.importador import assinatura, carregar_por_licao
 
 CABECALHO = "PuzzleId,FEN,Moves,Rating,RatingDeviation,Popularity,NbPlays,Themes,GameUrl,OpeningTags\n"
@@ -27,10 +27,16 @@ class TestImportador(unittest.TestCase):
         self.pasta.cleanup()
 
     def test_filtra_por_tema_rating_e_popularidade(self):
-        garfo, cravada = LICOES[1], LICOES[2]
+        garfo = Licao("g", "Garfos", "fork", "", 600, 1000)
+        cravada = Licao("c", "Cravadas", "pin", "", 600, 1000)
         grupos = carregar_por_licao(self.arquivo, [garfo, cravada])
-        self.assertEqual(["a"], [p.id for p in grupos[garfo.id]])
-        self.assertEqual(["d"], [p.id for p in grupos[cravada.id]])
+        self.assertEqual(["a"], [p.id for p in grupos["g"]])
+        self.assertEqual(["d"], [p.id for p in grupos["c"]])
+
+    def test_licao_sem_tema_mistura_temas_na_faixa_de_rating(self):
+        faixa = Licao("f", "Rating 600-1000", None, "", 600, 1000)
+        grupos = carregar_por_licao(self.arquivo, [faixa])
+        self.assertEqual(["a", "d"], [p.id for p in grupos["f"]])  # b: impopular; c: rating alto
 
     def test_assinatura_muda_com_curriculo_ou_arquivo(self):
         base = assinatura(self.arquivo, LICOES)
